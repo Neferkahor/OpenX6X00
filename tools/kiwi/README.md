@@ -20,7 +20,12 @@ transmission; local TX/PTT or a local modem stops the remote listening session.
 | Exit | Stop the helper and release listener audio | |
 
 In Controls, hold AGC to edit its threshold; hold Zoom to zoom out; hold Step/Freq
-to enter a remote frequency. In Servers, hold Page -/+ for the next page.
+to enter a remote frequency. In Servers, hold Page -/+ for the next page. Hold Refresh/Sort to choose
+**Near me**, **SNR** (highest first), or **Locator** (nearest to the centre of a
+Maidenhead locator of 2, 4, 6 or 8 characters). The active order is in the list
+heading. SNR mode uses the directory's broadband SNR snapshot, not a live
+measurement or a score for the tuned frequency. Unknown scores are last;
+ties use distance when available. Tap Refresh/Sort to refresh the directory.
 Frequency, gain and threshold editors suppress dial changes while open.
 
 The URL and callsign are saved separately in BOARD_DATA (`/mnt` on the radios),
@@ -62,7 +67,8 @@ There is no automatic reconnect loop. A failed waterfall can leave audio running
 The optional directory is downloaded from `https://cdn.aethersdr.com/kiwi.json`
 and cached in `BOARD_DATA/kiwi_directory.json`. Refresh fetches it explicitly;
 manual URL entry remains available without it. Distances are calculated locally
-from configured station coordinates; those coordinates are not sent to the directory.
+from the station position or entered locator; neither is sent to the directory.
+Changing sort reuses the on-radio cache and does not connect to any receiver.
 The directory provider and selected receiver receive normal network connection
 metadata. Availability/user counts are directory snapshots, not reservations.
 

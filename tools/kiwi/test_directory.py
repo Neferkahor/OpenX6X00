@@ -48,7 +48,7 @@ class DirectoryTests(unittest.TestCase):
    with mock.patch.object(k.urllib.request,'urlopen',side_effect=OSError('offline')):
     self.assertEqual(k.directory_main(['0','0',str(cache),str(out),'--refresh']),0)
    rows=out.read_text().splitlines();self.assertIn('stale cache',rows[0])
-   self.assertTrue(all(len(x.split('\t'))==6 for x in rows[1:]));self.assertFalse(out.with_suffix('.tmp').exists())
+   self.assertTrue(all(len(x.split('\t'))==7 for x in rows[1:]));self.assertFalse(out.with_suffix('.tmp').exists())
  def test_origin_not_sent_to_directory(self):
   with tempfile.TemporaryDirectory() as d:
    cache=Path(d)/'cache.json'
@@ -57,6 +57,36 @@ class DirectoryTests(unittest.TestCase):
     k.directory_main(['43.35','-8.4',str(cache),str(Path(d)/'out')])
    request=call.call_args.args[0]
    self.assertEqual(request.full_url,k.DIRECTORY_URL)
+ def test_snr_sort_ignores_invalid_and_breaks_ties_by_distance(self):
+  d=sample()
+  for i,snr in enumerate((28,9,-97,99,True,28)):
+   d['receivers'][i]['snr_all']=snr
+  self.assertEqual([(x['name'],x['snr']) for x in k.directory_rows(d,(0,0),'snr')],
+                   [('Far',28),('Near station',9),('Unknown',None)])
+  d['receivers'][1]['snr_all']=28
+  self.assertEqual([x['name'] for x in k.directory_rows(d,(0,0),'snr')],
+                   ['Near station','Far','Unknown'])
+  d['receivers'][0]['snr_all']=0
+  self.assertEqual([x['snr'] for x in k.directory_rows(d,None,'snr')],[28,0,None])
+ def test_arbitrary_origin_changes_order(self):
+  self.assertEqual([x['name'] for x in k.directory_rows(sample(),(0,2))],
+                   ['Far','Near station','Unknown'])
+ def test_cli_snr_with_stale_cache_does_not_connect(self):
+  with tempfile.TemporaryDirectory() as d:
+   cache=Path(d)/'cache.json';out=Path(d)/'out.tsv'
+   doc=sample();doc['receivers'][0]['snr_all']=29
+   cache.write_text(json.dumps(doc));k.os.utime(cache,(0,0))
+   with mock.patch.object(k.urllib.request,'urlopen',side_effect=AssertionError('network')):
+    self.assertEqual(k.directory_main(['0','0',str(cache),str(out),'--order','snr','--cache-only']),0)
+   rows=out.read_text().splitlines()
+   self.assertIn('stale cache',rows[0])
+   self.assertEqual(rows[1].split('\t')[-2:],['http://far.test:8073','29'])
+   self.assertEqual(rows[-1].split('\t')[-1],'-')
+ def test_cache_only_without_cache_never_connects(self):
+  with tempfile.TemporaryDirectory() as d:
+   with mock.patch.object(k.urllib.request,'urlopen',side_effect=AssertionError('network')):
+    with self.assertRaisesRegex(ValueError,'No cached directory'):
+     k.directory_load(Path(d)/'missing.json',cache_only=True)
  def test_radio_knob_does_not_tune_local_vfo(self):
   # Compile the actual production handler with observable local/remote VFO stubs.
   source=(ROOT/'src/screen_main.c').read_text();start=source.index('static void knob_turn(int16_t diff, uint16_t dt) {')

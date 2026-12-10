@@ -499,7 +499,9 @@ def distance_km(origin, lat, lon):
     return 6371.0 * 2 * math.asin(math.sqrt(max(0.0, min(1.0, h))))
 
 
-def directory_rows(document, origin):
+def directory_rows(document, origin, order='distance'):
+    if order not in ('distance', 'snr'):
+        raise ValueError('Invalid receiver order')
     if not isinstance(document, dict) or document.get('schema') != 1 or not isinstance(document.get('receivers'), list):
         raise ValueError('Unsupported public directory format')
     found = {}
@@ -533,13 +535,24 @@ def directory_rows(document, origin):
                 return 0
         name = clean_text(item.get('name') or url, 120)
         location = clean_text(item.get('loc') or item.get('grid') or 'Unknown location', 120)
-        found[url] = {'url':url, 'name':name, 'location':location, 'km':km,
+        # The mirror's broadband score; negative values are not usable measurements.
+        snr = item.get('snr_all')
+        if type(snr) is not int or not 0 <= snr <= 999:
+            snr = None
+        found[url] = {'url':url, 'name':name, 'location':location, 'km':km, 'snr':snr,
                       'users':count('users'), 'capacity':count('users_max')}
-    return sorted(found.values(), key=lambda x:(x['km'] is None, x['km'] if x['km'] is not None else 0,
-                                               x['location'].casefold(), x['name'].casefold(), x['url']))[:1500]
+
+    def sort_key(row):
+        distance = (row['km'] is None, row['km'] or 0)
+        stable = (row['location'].casefold(), row['name'].casefold(), row['url'])
+        if order == 'snr':
+            return (row['snr'] is None, -(row['snr'] or 0)) + distance + stable
+        return distance + stable
+
+    return sorted(found.values(), key=sort_key)[:1500]
 
 
-def directory_load(cache, force=False):
+def directory_load(cache, force=False, cache_only=False):
     saved = None
     try:
         raw = cache.read_bytes()
@@ -551,6 +564,10 @@ def directory_load(cache, force=False):
             return saved, 'cached'
     except (OSError, ValueError, TypeError):
         saved = None
+    if cache_only:
+        if saved is not None:
+            return saved, 'stale cache'
+        raise ValueError('No cached directory; refresh first')
     try:
         request = urllib.request.Request(DIRECTORY_URL, headers={'User-Agent':'OpenX6X00-Kiwi/2'})
         with urllib.request.urlopen(request, timeout=12) as response:
@@ -576,7 +593,10 @@ def directory_main(args):
     ap.add_argument('longitude')
     ap.add_argument('cache', type=Path)
     ap.add_argument('output', type=Path)
-    ap.add_argument('--refresh', action='store_true')
+    refresh = ap.add_mutually_exclusive_group()
+    refresh.add_argument('--refresh', action='store_true')
+    refresh.add_argument('--cache-only', action='store_true')
+    ap.add_argument('--order', choices=('distance', 'snr'), default='distance')
     a = ap.parse_args(args)
     if a.latitude == '-' and a.longitude == '-':
         origin = None
@@ -584,8 +604,8 @@ def directory_main(args):
         origin = (float(a.latitude), float(a.longitude))
         if not all(map(math.isfinite, origin)) or not -90 <= origin[0] <= 90 or not -180 <= origin[1] <= 180:
             raise ValueError('Invalid origin position')
-    doc, state = directory_load(a.cache, a.refresh)
-    rows = directory_rows(doc, origin)
+    doc, state = directory_load(a.cache, a.refresh, a.cache_only)
+    rows = directory_rows(doc, origin, a.order)
     if not rows:
         raise ValueError('No usable public receivers')
     temporary = a.output.with_suffix('.tmp')
@@ -593,7 +613,8 @@ def directory_main(args):
         out.write('# ' + state + '; availability is a directory snapshot\n')
         for row in rows:
             km = -1 if row['km'] is None else round(row['km'])
-            out.write(f"{km}\t{row['users']}\t{row['capacity']}\t{row['name']}\t{row['location']}\t{row['url']}\n")
+            snr = '-' if row['snr'] is None else row['snr']
+            out.write(f"{km}\t{row['users']}\t{row['capacity']}\t{row['name']}\t{row['location']}\t{row['url']}\t{snr}\n")
     os.replace(temporary, a.output)
     return 0
 
