@@ -11,7 +11,9 @@ from pathlib import Path
 import sys
 import tarfile
 import time
-from partial_update import arm_elf, GUI, HELPER, VERSION, TARGET_VERSION
+from partial_update import arm_elf, GUI, HELPER, VERSION
+
+TARGET_VERSION = "0.3.14-kiwi4.1.1"  # Historical connection-only repackager.
 
 
 def build(original, output):

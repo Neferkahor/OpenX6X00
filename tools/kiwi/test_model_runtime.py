@@ -53,3 +53,49 @@ int main(void){
     if model=='x6200':args+=['-DBOARD_X6200=1']
     subprocess.run(args+[str(p/'gate.c'),'-o',str(p/model)],check=True)
     subprocess.run([str(p/model)],check=True)
+
+ def test_server_order_controls_and_locator_validation(self):
+  source=(ROOT/'src/dialog_kiwi.c').read_text()
+  callbacks=[function(source, name) for name in (
+      'static void picker_apply_order(picker_order_t order) {',
+      'static void picker_order_near(button_data_t *b) {',
+      'static void picker_order_snr(button_data_t *b) {',
+      'static bool picker_locator_ok(void) {')]
+  harness=r'''#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "qth/qth.h"
+typedef struct {} button_data_t;
+typedef enum { ORDER_NEAR, ORDER_SNR, ORDER_LOCATOR } picker_order_t;
+static picker_order_t picker_order;
+static char picker_locator[9];
+static const char *entry;
+static struct { int status; } frame;
+static int closes, fetches, errors;
+static const char *textarea_window_get(void) { return entry; }
+static void lv_label_set_text(int label,const char *msg) {
+ assert(label==frame.status && strstr(msg,"Invalid locator")); errors++;
+}
+static void picker_order_close(button_data_t *b) { assert(!b); closes++; }
+static void picker_fetch(bool force,bool cache_only) { assert(!force && cache_only); fetches++; }
+'''+chr(10).join(callbacks)+r'''
+int main(void) {
+ picker_order_snr(NULL);
+ assert(picker_order==ORDER_SNR && closes==1 && fetches==1);
+ entry="ZZ99"; assert(!picker_locator_ok());
+ assert(picker_order==ORDER_SNR && errors==1 && fetches==1);
+ entry="io91wm"; assert(picker_locator_ok());
+ assert(picker_order==ORDER_LOCATOR && strcmp(picker_locator,entry)==0 && fetches==2);
+ double lat,lon;
+ qth_str_to_pos(picker_locator,&lat,&lon);
+ assert(fabs(lat-51.52083333)<0.000001 && fabs(lon+0.125)<0.000001);
+ picker_order_near(NULL);
+ assert(picker_order==ORDER_NEAR && closes==3 && fetches==3);
+ return 0;
+}'''
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'order.c').write_text(harness)
+   subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),
+                   str(p/'order.c'),str(ROOT/'src/qth/qth.c'),'-lm','-o',str(p/'order')],check=True)
+   subprocess.run([str(p/'order')],check=True)

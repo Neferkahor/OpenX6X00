@@ -1,0 +1,62 @@
+{
+  "x6100": [
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "8993e5778ebdbb31644ecc9624278e374a375d519bb1ff5bf163c954aaf749d1",
+        "/usr/share/x6100/app-version": "5975eed286bc3ae4fa1ea4f87a57287d9f2b00ad081c28a857264767474b7547"
+      },
+      "version": "0.3.14-kiwi4"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "9c91dd84a694042179d25583665395b3f5af4813966b1ea415e88c6006a970e4",
+        "/usr/share/x6100/app-version": "2775d8ca31ad36342972266b8aef62da7362d2f716477e36b18cc5aaf5493b87"
+      },
+      "version": "0.3.14-kiwi3"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "fe77adf227078380f521c5b1ed8aa4a8fd728e6d8eff2b329f657d8fc2907219",
+        "/usr/share/x6100/app-version": "c41569bba0d071990d13cb18fb3791f90ee16a7917fd89b203b18038fe406ccc"
+      },
+      "version": "0.3.14-kiwi2"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "a590b02121b1b0db86730b70810643486e636b3d3a10dfebed8bbb9ae5972057",
+        "/usr/share/x6100/app-version": "c14c7fbf093da41053f763c91a8cd5abc69f9283cf0a3be0dd266ac594b929e2"
+      },
+      "version": "0.3.14-kiwi"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "074a9a88b97a4ae9febb5c77004c86a61a8eb9a34f233023f3f7c1c9b123f4af",
+        "/usr/share/x6100/app-version": "12cf662386d140306a2dc1eba4a1e9d0b860c09d5c2e625c11bca0894420878c"
+      },
+      "version": "0.3.14-kiwi4.1"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "074a9a88b97a4ae9febb5c77004c86a61a8eb9a34f233023f3f7c1c9b123f4af",
+        "/usr/share/x6100/app-version": "ca655270ecf134a694387f6e69ec388d756c0e96978f442dc72de3932046582a"
+      },
+      "version": "0.3.14-kiwi4.1.1"
+    }
+  ],
+  "x6200": [
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "dcbce4d19756a3a9be8d7bdfa91a3b2edb0c4212e9e8e219e23f8271ad3b7815",
+        "/usr/share/x6100/app-version": "12cf662386d140306a2dc1eba4a1e9d0b860c09d5c2e625c11bca0894420878c"
+      },
+      "version": "0.3.14-kiwi4.1"
+    },
+    {
+      "sha256": {
+        "/usr/sbin/x6100_gui": "dcbce4d19756a3a9be8d7bdfa91a3b2edb0c4212e9e8e219e23f8271ad3b7815",
+        "/usr/share/x6100/app-version": "ca655270ecf134a694387f6e69ec388d756c0e96978f442dc72de3932046582a"
+      },
+      "version": "0.3.14-kiwi4.1.1"
+    }
+  ]
+}

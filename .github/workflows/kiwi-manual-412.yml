@@ -1,0 +1,137 @@
+name: KiwiSDR 4.1.2 manual release
+on:
+  push:
+    branches: [release/kiwi4.1.2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kiwi-manual-4.1.2
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    if: github.repository == 'Neferkahor/OpenX6X00' && github.ref == 'refs/heads/release/kiwi4.1.2'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: x6100
+            buildroot: AetherX6100Buildroot
+            ref: 273083c94bbfd23325b6cbd2c296746202caf533
+            baseline_sha: 23fa7b876652b648bf00ff2070d05bf2fbde15c77487a4334c87358ee7ea5fdb
+          - model: x6200
+            buildroot: AetherX6200Buildroot
+            ref: aa1c7a57e8dc812dacfae2484568f1a5a426342e
+            baseline_sha: e666f409ff289fe818d26c8e16741eafe808d268ea06620bc834ca74bf232746
+    steps:
+      - uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871
+        with:
+          tool-cache: false
+          large-packages: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          submodules: true
+          path: gui
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Guru-RF/${{ matrix.buildroot }}
+          ref: ${{ matrix.ref }}
+          path: buildroot-tree
+          submodules: true
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison build-essential ccache cpio flex gawk gperf libncurses-dev libssl-dev rsync sqlite3 texinfo zlib1g-dev
+          cmake --version
+      - name: Verify KiwiSDR and update handling
+        working-directory: gui
+        run: |
+          python3 -m unittest discover -s tools/kiwi
+          make -C tools/audio_owner
+          make -C tools/apps_hide
+      - name: Cross-build with the matching Buildroot
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          MODEL="$MODEL" GUI_DIR="$GITHUB_WORKSPACE/gui" BR_DIR="$GITHUB_WORKSPACE/buildroot-tree" bash gui/buildroot/local-build.sh
+      - name: Package and verify partial update
+        env:
+          MODEL: ${{ matrix.model }}
+          BASELINE_SHA: ${{ matrix.baseline_sha }}
+        run: |
+          set -euo pipefail
+          baseline="OpenX6X00-$MODEL-v0.3.14-update.tar.gz"
+          curl -fL --retry 2 -o "$baseline" "https://github.com/Guru-RF/OpenX6X00/releases/download/v0.3.14/$baseline"
+          printf '%s  %s\n' "$BASELINE_SHA" "$baseline" | sha256sum -c
+          tar -xOzf "$baseline" files/usr/sbin/x6100_gui > official-gui
+          binary=buildroot-tree/build/target/usr/sbin/x6100_gui
+          # Refuse new shared-library requirements on the stock image.
+          needed() { readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p' | sort -u; }
+          test -z "$(comm -13 <(needed official-gui) <(needed "$binary"))"
+          mkdir -p package release
+          bundle="OpenX6X00-$MODEL-v0.3.14-kiwi4.1.2-update.tar.gz"
+          python3 gui/tools/kiwi/partial_update.py --model "$MODEL" --gui "$binary" --official-bundle "$baseline" --out "package/$bundle"
+          python3 - "$MODEL" "package/$bundle" <<'PY'
+          import gzip, pathlib, shutil, sys, tempfile
+          sys.path.insert(0, "gui/tools/kiwi")
+          import install_partial
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)/"payload.tar"
+              with gzip.open(sys.argv[2],"rb") as src, p.open("wb") as dst:
+                  shutil.copyfileobj(src,dst)
+              manifest=install_partial.validate_bundle(p)
+              assert manifest["model"]==sys.argv[1]
+              assert any(x["version"]=="0.3.14-kiwi4.1.1" for x in manifest["requires"]["alternatives"])
+          PY
+          cp gui/tools/kiwi/install_partial.py package/
+          cp gui/tools/kiwi/LEEME-KIWI4.1.2.md package/LEEME.md
+          model_zip="OpenX6X00-KiwiSDR4.1.2-${MODEL^^}-0.3.14-instalable.zip"
+          (
+            cd package
+            sha256sum "$bundle" install_partial.py LEEME.md > SHA256SUMS
+            zip "../release/$model_zip" "$bundle" install_partial.py LEEME.md SHA256SUMS
+          )
+          unzip -t "release/$model_zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kiwi412-${{ matrix.model }}
+          path: release/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: packages
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: kiwi412-*
+          merge-multiple: true
+          path: release
+      - name: Publish both manual packages together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          t=v0.3.14-kiwi4.1.2
+          (
+            cd release
+            x6100=OpenX6X00-KiwiSDR4.1.2-X6100-0.3.14-instalable.zip
+            x6200=OpenX6X00-KiwiSDR4.1.2-X6200-0.3.14-instalable.zip
+            unzip -t "$x6100"
+            unzip -t "$x6200"
+            sha256sum "$x6100" "$x6200" > SHA256SUMS
+          )
+          gh release create "$t" release/*.zip release/SHA256SUMS --target "$GITHUB_SHA" --prerelease --latest=false --title "OpenX6X00 0.3.14 + KiwiSDR 4.1.2 (instalación manual)" --notes-file tools/kiwi/RELEASE-NOTES-4.1.2.md
+          gh release view "$t" --json url,isPrerelease,assets

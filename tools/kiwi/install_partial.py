@@ -33,17 +33,17 @@ def validate_bundle(bundle):
         if sum(m.size for m in members)>128*1024*1024:
             raise ValueError('Oversized update')
         m=json.loads(tar.extractfile('manifest.json').read())
-        if m.get('product')!='OpenX6X00' or m.get('model') not in ('x6100','x6200') or m.get('version')!='0.3.14-kiwi4.1.1':
+        if m.get('product')!='OpenX6X00' or m.get('model') not in ('x6100','x6200') or m.get('version')!='0.3.14-kiwi4.1.2':
             raise ValueError('Unexpected update product/model/version')
         entries=m.get('files',[])
         if len(entries)!=3 or {e['path'] for e in entries}!=EXPECTED:
             raise ValueError('Unexpected file set')
         if m.get('requires',{}).get('version')!='0.3.14' or set(m['requires'].get('sha256',{}))!={GUI,VERSION}:
             raise ValueError('Missing exact baseline requirements')
-        if m['model']=='x6200' and any(b.get('version') != '0.3.14-kiwi4.1' for b in m['requires'].get('alternatives', [])):
+        if m['model']=='x6200' and any(b.get('version') not in ('0.3.14-kiwi4.1','0.3.14-kiwi4.1.1') for b in m['requires'].get('alternatives', [])):
             raise ValueError('Unexpected alternate X6200 baseline')
         for base in m['requires'].get('alternatives',[]):
-            if base.get('version') not in ('0.3.14-kiwi','0.3.14-kiwi2','0.3.14-kiwi3','0.3.14-kiwi4','0.3.14-kiwi4.1') or set(base.get('sha256',{}))!={GUI,VERSION}:
+            if base.get('version') not in ('0.3.14-kiwi','0.3.14-kiwi2','0.3.14-kiwi3','0.3.14-kiwi4','0.3.14-kiwi4.1','0.3.14-kiwi4.1.1') or set(base.get('sha256',{}))!={GUI,VERSION}:
                 raise ValueError('Invalid alternate baseline')
         for e in entries:
             info=tar.getmember('files'+e['path'])

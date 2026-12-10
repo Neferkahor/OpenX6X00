@@ -1,3 +1,7 @@
+# Current manual release: KiwiSDR 4.1.2
+
+See [instructions for both models](LEEME-KIWI4.1.2.md) and [release notes](RELEASE-NOTES-4.1.2.md). The previous release is documented below.
+
 # KiwiSDR 4.1.1 — manual experimental release
 
 Based on official OpenX6X00 0.3.14 (8b190f0). Separate packages for X6100 and X6200.

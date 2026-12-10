@@ -38,8 +38,8 @@ cmake -S "$src" -B "$out/build" \
 cmake --build "$out/build" --target x6100_gui --parallel "${KIWI_BUILD_JOBS:-2}"
 python3 "$src/tools/kiwi/partial_update.py" \
     --model "$model" --gui "$out/build/src/x6100_gui" --official-bundle "$baseline" \
-    --out "$out/OpenX6X00-$model-v0.3.14-kiwi4.1.1-update.tar.gz"
+    --out "$out/OpenX6X00-$model-v0.3.14-kiwi4.1.2-update.tar.gz"
 cp "$src/tools/kiwi/install_partial.py" "$out/install_partial.py"
 printf '%s\n' "Source base: $head" "Model: $model" 'No image, kernel or base firmware included' > "$out/BUILD-INFO.txt"
-sha256sum "$out/OpenX6X00-$model-v0.3.14-kiwi4.1.1-update.tar.gz" > "$out/SHA256SUMS"
+sha256sum "$out/OpenX6X00-$model-v0.3.14-kiwi4.1.2-update.tar.gz" > "$out/SHA256SUMS"
 echo "Built partial update in $out; not tested on radio hardware"

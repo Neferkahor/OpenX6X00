@@ -24,7 +24,7 @@ class PartialTests(unittest.TestCase):
         self.elf[:7]=b'\x7fELF\x01\x01\x01'
         struct.pack_into('<HH',self.elf,16,2,40)
         struct.pack_into('<I',self.elf,36,0x5000400)
-        marker=b'KiwiSDR - remote receiver\0x6100-kiwi\0Kiwi4.1 x6100\0libaether_x6100_control.so\0TEST FIXTURE - NOT EXECUTABLE'
+        marker=b'KiwiSDR - remote receiver\0Refresh/Sort\0x6100-kiwi\0Kiwi4.1.2 x6100\0libaether_x6100_control.so\0TEST FIXTURE - NOT EXECUTABLE'
         self.elf[100:100+len(marker)]=marker
         self.gui=self.root/'fixture'
         self.gui.write_bytes(self.elf)
@@ -49,7 +49,7 @@ class PartialTests(unittest.TestCase):
         return root
 
     def make_x6200(self):
-        data=bytes(self.elf).replace(b'Kiwi4.1 x6100',b'Kiwi4.1 x6200').replace(b'libaether_x6100_control.so',b'libaether_x6200_control.so')
+        data=bytes(self.elf).replace(b'Kiwi4.1.2 x6100',b'Kiwi4.1.2 x6200').replace(b'libaether_x6100_control.so',b'libaether_x6200_control.so')
         self.gui.write_bytes(data)
         m=p.package(self.gui,self.helper,self.hashes,self.bundle,model='x6200')
         plain=self.root/'plain.tar';plain.write_bytes(gzip.decompress(self.bundle.read_bytes()))
@@ -63,7 +63,8 @@ class PartialTests(unittest.TestCase):
     def test_x6200_package_and_preflight(self):
         m,plain=self.make_x6200()
         self.assertEqual(installer.validate_bundle(plain)['model'],'x6200')
-        self.assertEqual(m['requires']['alternatives'],[])
+        self.assertEqual([x['version'] for x in m['requires']['alternatives']],
+                         ['0.3.14-kiwi4.1','0.3.14-kiwi4.1.1'])
         installer.preflight(m,self.x6200_radio())
 
     def test_x6200_package_rejected_on_x6100(self):

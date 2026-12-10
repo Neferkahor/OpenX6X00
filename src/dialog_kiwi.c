@@ -13,6 +13,7 @@
 #include "keyboard.h"
 #include "key_input.h"
 #include "radio.h"
+#include "qth/qth.h"
 #include "styles.h"
 #include "station.h"
 #include "params/params.h"
@@ -38,9 +39,9 @@
 #define X6100_SBIN "/usr/sbin"
 #endif
 #ifdef BOARD_X6200
-#define KIWI_BUILD_ID "Kiwi4.1 x6200"
+#define KIWI_BUILD_ID "Kiwi4.1.2 x6200"
 #else
-#define KIWI_BUILD_ID "Kiwi4.1 x6100"
+#define KIWI_BUILD_ID "Kiwi4.1.2 x6100"
 #endif
 #define HELPER X6100_SBIN "/x6100-kiwi"
 #define USER_FILE BOARD_DATA "/kiwi_user"
@@ -81,9 +82,12 @@ static lv_timer_t *timer;
 #define DIR_LOG "/tmp/x6100-kiwi-directory.log"
 #define DIR_MAX 1500
 #define DIR_PAGE_ROWS 64
-static struct { int km, users, capacity; char name[128], location[128], url[256]; } receivers[DIR_MAX];
+static struct { int km, users, capacity, snr; char name[128], location[128], url[256]; } receivers[DIR_MAX];
 static int receiver_count, receiver_sel,receiver_page;
-static bool picking;
+static bool picking, picker_order_menu;
+typedef enum { ORDER_NEAR, ORDER_SNR, ORDER_LOCATOR } picker_order_t;
+static picker_order_t picker_order;
+static char picker_locator[9];
 static pid_t directory_pid = -1;
 static lv_obj_t *receiver_table;
 static char directory_origin[100], directory_state[100];
@@ -327,8 +331,15 @@ static bool server_ok(void) {
 static void manual_cb(button_data_t *b) {
     (void)b;
     if (textarea_window_is_open()) return;
-    textarea_window_open_w_label(server_ok,NULL,"KiwiSDR URL (http://host:8073)");
+    /* Leave the whole row to the URL. The example disappears as soon as there is text. */
+    textarea_window_open(server_ok,NULL);
+    lv_obj_t *field=textarea_window_text();
+    lv_obj_set_width(field,0); /* The popup's flex layout supplies the available width. */
+    lv_obj_set_style_text_font(field,&sony_28,LV_PART_MAIN);
+    lv_textarea_set_placeholder_text(field,"http://host:8073");
+    lv_textarea_set_max_length(field,sizeof(server)-1);
     textarea_window_set(server);
+    lv_textarea_set_cursor_pos(field,LV_TEXTAREA_CURSOR_LAST);
 }
 /* Hold Connect/Stop for access; changing settings joins the worker first. */
 static bool access_user_ok(void) {
@@ -410,8 +421,9 @@ static void server_cb(button_data_t *b) { (void)b; picker_open(); }
 
 
 static void picker_select(button_data_t *b);
-static void picker_fetch(bool force);
-static void picker_refresh(button_data_t *b) { (void)b; picker_fetch(true); }
+static void picker_fetch(bool force, bool cache_only);
+static void picker_order_open(button_data_t *b);
+static void picker_refresh(button_data_t *b) { (void)b; picker_fetch(true,false); }
 static void picker_page_turn(int direction) {
     if (!receiver_count) return;
     int pages=(receiver_count+DIR_PAGE_ROWS-1)/DIR_PAGE_ROWS;
@@ -422,11 +434,57 @@ static void picker_previous(button_data_t *b) { (void)b; picker_page_turn(-1); }
 static void picker_next(button_data_t *b) { (void)b; picker_page_turn(1); }
 static void picker_back(button_data_t *b) { (void)b; picker_hide(); }
 static button_data_t b_select = {.type=BTN_TEXT, .label="Select", .press=picker_select};
-static button_data_t b_refresh = {.type=BTN_TEXT, .label="Refresh", .press=picker_refresh};
+static button_data_t b_refresh = {.type=BTN_TEXT, .label="Refresh/Sort", .press=picker_refresh, .hold=picker_order_open};
 static button_data_t b_manual = {.type=BTN_TEXT, .label="Manual URL", .press=manual_cb};
 static button_data_t b_previous = {.type=BTN_TEXT, .label="Page -/+", .press=picker_previous, .hold=picker_next};
 static button_data_t b_back = {.type=BTN_TEXT, .label="Back", .press=picker_back};
 static buttons_page_t picker_page = {.items={&b_select,&b_refresh,&b_manual,&b_previous,&b_back}};
+
+static void picker_order_close(button_data_t *b) {
+    (void)b;
+    picker_order_menu=false;
+    buttons_load_page(&picker_page);
+    if (receiver_count) lv_label_set_text_fmt(frame.status,"%s | %s",directory_origin,directory_state);
+    else lv_label_set_text(frame.status,"Directory unavailable. Refresh or Manual URL.");
+}
+static void picker_apply_order(picker_order_t order) {
+    picker_order=order;
+    picker_order_close(NULL);
+    picker_fetch(false,true);
+}
+static void picker_order_near(button_data_t *b) { (void)b; picker_apply_order(ORDER_NEAR); }
+static void picker_order_snr(button_data_t *b) { (void)b; picker_apply_order(ORDER_SNR); }
+static bool picker_locator_ok(void) {
+    const char *grid=textarea_window_get();
+    if (!grid || !qth_grid_check(grid)) {
+        lv_label_set_text(frame.status,"Invalid locator. Example: IO91 or IO91wm");
+        return false;
+    }
+    snprintf(picker_locator,sizeof(picker_locator),"%s",grid);
+    picker_apply_order(ORDER_LOCATOR);
+    return true;
+}
+static void picker_order_locator(button_data_t *b) {
+    (void)b;
+    if (textarea_window_is_open()) return;
+    textarea_window_open_w_label(picker_locator_ok,NULL,"Locator:");
+    lv_textarea_set_placeholder_text(textarea_window_text(),"IO91wm");
+    lv_textarea_set_accepted_chars(textarea_window_text(),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    lv_textarea_set_max_length(textarea_window_text(),sizeof(picker_locator)-1);
+    textarea_window_set(picker_locator);
+}
+static button_data_t b_order_near={.type=BTN_TEXT,.label="Near me",.press=picker_order_near};
+static button_data_t b_order_snr={.type=BTN_TEXT,.label="SNR",.press=picker_order_snr};
+static button_data_t b_order_locator={.type=BTN_TEXT,.label="Locator",.press=picker_order_locator};
+static button_data_t b_order_back={.type=BTN_TEXT,.label="Back",.press=picker_order_close};
+static buttons_page_t picker_order_page={.items={&b_order_near,&b_order_snr,&b_order_locator,NULL,&b_order_back}};
+static void picker_order_open(button_data_t *b) {
+    (void)b;
+    if (directory_pid>0 || textarea_window_is_open()) return;
+    picker_order_menu=true;
+    buttons_load_page(&picker_order_page);
+    lv_label_set_text(frame.status,"Sort: near me, highest SNR, or distance to a locator");
+}
 
 static void picker_cancel(void) {
     if (directory_pid <= 0) return;
@@ -472,7 +530,11 @@ static void picker_fill(void) {
     for (int row=0;row<visible;row++) {
         int i=receiver_page*DIR_PAGE_ROWS+row;
         lv_table_set_cell_value_fmt(receiver_table,row,0,"%s\n%s",receivers[i].name,receivers[i].location);
-        if (receivers[i].km>=0)
+        if (picker_order==ORDER_SNR && receivers[i].snr>=0)
+            lv_table_set_cell_value_fmt(receiver_table,row,1,"%d dB\n%d/%d",receivers[i].snr,receivers[i].users,receivers[i].capacity);
+        else if (picker_order==ORDER_SNR)
+            lv_table_set_cell_value_fmt(receiver_table,row,1,"? dB\n%d/%d",receivers[i].users,receivers[i].capacity);
+        else if (receivers[i].km>=0)
             lv_table_set_cell_value_fmt(receiver_table,row,1,"%d km\n%d/%d",receivers[i].km,receivers[i].users,receivers[i].capacity);
         else lv_table_set_cell_value_fmt(receiver_table,row,1,"? km\n%d/%d",receivers[i].users,receivers[i].capacity);
     }
@@ -493,11 +555,12 @@ static void picker_poll(void) {
             while (receiver_count<DIR_MAX && fgets(line,sizeof(line),f)) {
                 line[strcspn(line,"\r\n")]=0;
                 if (line[0]=='#') { snprintf(directory_state,sizeof(directory_state),"%.90s",line+2);continue; }
-                char *save,*parts[6];int n=0;
-                for (char *p=strtok_r(line,"\t",&save);p && n<6;p=strtok_r(NULL,"\t",&save)) parts[n++]=p;
-                if (n!=6) continue;
+                char *save,*parts[7];int n=0;
+                for (char *p=strtok_r(line,"\t",&save);p && n<7;p=strtok_r(NULL,"\t",&save)) parts[n++]=p;
+                if (n<6) continue;
                 int i=receiver_count++;
                 receivers[i].km=atoi(parts[0]);receivers[i].users=atoi(parts[1]);receivers[i].capacity=atoi(parts[2]);
+                receivers[i].snr=n==7 && strcmp(parts[6],"-") ? atoi(parts[6]) : -1;
                 snprintf(receivers[i].name,sizeof(receivers[i].name),"%s",parts[3]);
                 snprintf(receivers[i].location,sizeof(receivers[i].location),"%s",parts[4]);
                 snprintf(receivers[i].url,sizeof(receivers[i].url),"%s",parts[5]);
@@ -509,14 +572,28 @@ static void picker_poll(void) {
     if (receiver_count) lv_label_set_text_fmt(frame.status,"%s | %s",directory_origin,directory_state);
     else lv_label_set_text(frame.status,"Directory unavailable. Refresh or Manual URL.");
 }
-static void picker_fetch(bool force) {
+static void picker_fetch(bool force, bool cache_only) {
     if (directory_pid>0) return;
     char lat_s[32]="-",lon_s[32]="-";double lat,lon;const char *source;
-    if (station_position(&lat,&lon,&source)) {
+    if (picker_order==ORDER_LOCATOR) {
+        qth_str_to_pos(picker_locator,&lat,&lon);
         snprintf(lat_s,sizeof(lat_s),"%.6f",lat);snprintf(lon_s,sizeof(lon_s),"%.6f",lon);
-        snprintf(directory_origin,sizeof(directory_origin),"From %.3f, %.3f (%s)",lat,lon,source);
-    } else snprintf(directory_origin,sizeof(directory_origin),"No QTH/GPS: distances unknown");
-    char *args[]={HELPER,"--servers",lat_s,lon_s,DIR_CACHE,DIR_OUT,force ? "--refresh" : NULL,NULL};
+        snprintf(directory_origin,sizeof(directory_origin),"Distance to %s",picker_locator);
+    } else {
+        bool have_position=station_position(&lat,&lon,&source);
+        if (have_position) {
+            snprintf(lat_s,sizeof(lat_s),"%.6f",lat);snprintf(lon_s,sizeof(lon_s),"%.6f",lon);
+        }
+        if (picker_order==ORDER_SNR) snprintf(directory_origin,sizeof(directory_origin),"Directory SNR (broadband)");
+        else if (have_position) snprintf(directory_origin,sizeof(directory_origin),"From %.3f, %.3f (%s)",lat,lon,source);
+        else snprintf(directory_origin,sizeof(directory_origin),"No QTH/GPS: distances unknown");
+    }
+    const char *title=picker_order==ORDER_LOCATOR ? "KiwiSDR - distance to locator" :
+                      picker_order==ORDER_SNR ? "KiwiSDR - highest SNR" : "KiwiSDR - nearby receivers";
+    lv_label_set_text(frame.head_left,title);
+    char *args[]={HELPER,"--servers",lat_s,lon_s,DIR_CACHE,DIR_OUT,"--order",
+                  picker_order==ORDER_SNR ? "snr" : "distance",
+                  force ? "--refresh" : cache_only ? "--cache-only" : NULL,NULL};
     posix_spawn_file_actions_t fa;posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa,STDIN_FILENO,"/dev/null",O_RDONLY,0);
     posix_spawn_file_actions_addopen(&fa,STDERR_FILENO,DIR_LOG,O_WRONLY|O_CREAT|O_TRUNC,0600);
@@ -534,7 +611,7 @@ static void picker_fetch(bool force) {
 }
 static void picker_select(button_data_t *b) {
     (void)b;
-    if (!receiver_count) return;
+    if (!receiver_count || picker_order_menu) return;
     stop();
     explicit_bzero(kiwi_password,sizeof(kiwi_password));
     snprintf(server,sizeof(server),"%s",receivers[receiver_sel].url);
@@ -568,12 +645,12 @@ static void picker_open(void) {
     lv_obj_add_event_cb(receiver_table,picker_draw,LV_EVENT_DRAW_PART_BEGIN,NULL);
     lv_obj_add_event_cb(receiver_table,picker_click,LV_EVENT_CLICKED,NULL);
     buttons_load_page(&picker_page);
-    picker_fetch(false);
+    picker_fetch(false,false);
 }
 static void picker_hide(void) {
     picker_cancel();
     if (receiver_table) { lv_obj_del(receiver_table);receiver_table=NULL; }
-    picking=false;
+    picking=false;picker_order_menu=false;
     lv_obj_clear_flag(wf_canvas,LV_OBJ_FLAG_HIDDEN);lv_obj_clear_flag(wf_scale,LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(server_label,LV_OBJ_FLAG_HIDDEN);lv_obj_clear_flag(freq_label,LV_OBJ_FLAG_HIDDEN);lv_obj_clear_flag(hint_label,LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(frame.head_left,"KiwiSDR - remote receiver");lv_label_set_text(frame.head_right,KIWI_BUILD_ID);
@@ -671,7 +748,7 @@ static void keys(lv_event_t *e) {
     uint32_t key=lv_event_get_key(e);
     if (picking) {
         switch (key) {
-        case LV_KEY_ESC: picker_hide(); return;
+        case LV_KEY_ESC: if (picker_order_menu) picker_order_close(NULL); else picker_hide(); return;
         case LV_KEY_UP: case LV_KEY_LEFT: picker_move(-1); return;
         case LV_KEY_DOWN: case LV_KEY_RIGHT: picker_move(1); return;
         case LV_KEY_ENTER: picker_select(NULL); return;
@@ -686,7 +763,7 @@ static void keys(lv_event_t *e) {
     }
 }
 static void construct(lv_obj_t *parent) {
-    controls=false;access_page=false;wf_span=0;wf_sequence=UINT32_MAX;
+    controls=false;access_page=false;picker_order=ORDER_NEAR;picker_locator[0]=0;wf_span=0;wf_sequence=UINT32_MAX;
     atomic_store(&wf_actual_zoom,-1);atomic_store(&wf_max_zoom,14);
     FILE *f=fopen(SERVER_FILE,"r");
     if (f) { if (fgets(server,sizeof(server),f)) server[strcspn(server,"\r\n")]=0; fclose(f); }

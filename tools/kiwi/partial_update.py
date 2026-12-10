@@ -19,7 +19,8 @@ HELPER = '/usr/sbin/x6100-kiwi'
 VERSION = '/usr/share/x6100/app-version'
 BASE_VERSION = '0.3.14'
 BASE_COMMIT = '8b190f0'  # full git SHA is included in build receipt
-TARGET_VERSION = '0.3.14-kiwi4.1.1'
+TARGET_VERSION = '0.3.14-kiwi4.1.2'
+GUI_MARKER = 'Kiwi4.1.2 '
 
 
 def digest(data):
@@ -66,9 +67,9 @@ def package(gui, helper, baseline_hashes, out, model='x6100'):
         raise ValueError('Unknown model')
     binary = Path(gui).read_bytes()
     arm_elf(binary)
-    if b'KiwiSDR - remote receiver' not in binary or b'x6100-kiwi' not in binary:
+    if b'KiwiSDR - remote receiver' not in binary or b'x6100-kiwi' not in binary or b'Refresh/Sort' not in binary:
         raise ValueError('Executable does not contain the Kiwi integration')
-    if ('Kiwi4.1 ' + model).encode() not in binary:
+    if (GUI_MARKER + model).encode() not in binary:
         raise ValueError('GUI model marker does not match package model')
     controller=('libaether_' + model + '_control.so').encode()
     other=('libaether_' + ('x6200' if model=='x6100' else 'x6100') + '_control.so').encode()
@@ -83,10 +84,9 @@ def package(gui, helper, baseline_hashes, out, model='x6100'):
     manifest = {'product':'OpenX6X00','model':model,'version':TARGET_VERSION,
                 'built':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
                 'notes':'Personal KiwiSDR integration; GUI and helper only; not an official release',
-                'requires':{'version':BASE_VERSION,'sha256':baseline_hashes,'alternatives':[{'version': '0.3.14-kiwi4', 'sha256': {'/usr/sbin/x6100_gui': '8993e5778ebdbb31644ecc9624278e374a375d519bb1ff5bf163c954aaf749d1', '/usr/share/x6100/app-version': '5975eed286bc3ae4fa1ea4f87a57287d9f2b00ad081c28a857264767474b7547'}},{'version': '0.3.14-kiwi3', 'sha256': {'/usr/sbin/x6100_gui': '9c91dd84a694042179d25583665395b3f5af4813966b1ea415e88c6006a970e4', '/usr/share/x6100/app-version': '2775d8ca31ad36342972266b8aef62da7362d2f716477e36b18cc5aaf5493b87'}},{'version':'0.3.14-kiwi2','sha256':{GUI:'fe77adf227078380f521c5b1ed8aa4a8fd728e6d8eff2b329f657d8fc2907219', VERSION:'c41569bba0d071990d13cb18fb3791f90ee16a7917fd89b203b18038fe406ccc'}},{'version':'0.3.14-kiwi','sha256':{GUI:'a590b02121b1b0db86730b70810643486e636b3d3a10dfebed8bbb9ae5972057', VERSION:'c14c7fbf093da41053f763c91a8cd5abc69f9283cf0a3be0dd266ac594b929e2'}}]},
+                'requires':{'version':BASE_VERSION,'sha256':baseline_hashes,
+                            'alternatives':json.loads(Path(__file__).with_name('supported-bases-4.1.2.json').read_text())[model]},
                 'files':[{'path':p,'sha256':digest(body),'size':len(body),'mode':f'{mode:o}'} for p,(body,mode) in content.items()]}
-    if model == 'x6200':
-        manifest['requires']['alternatives'] = []
     target = Path(out)
     if target.exists():
         raise ValueError('Output exists; choose a fresh filename')
