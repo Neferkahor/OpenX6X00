@@ -39,6 +39,7 @@ static const struct {
     [APPID_AERO]        = {"aero", "HF Air Band"},
     [APPID_CB]          = {"cb", "CB"},
     [APPID_METEO]       = {"weather", "Weather"},
+    [APPID_KIWI]        = {"kiwisdr", "KiwiSDR"},
     [APPID_SETTINGS]    = {"settings", "Settings"},
 };
 
