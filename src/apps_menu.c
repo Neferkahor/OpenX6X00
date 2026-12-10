@@ -74,6 +74,7 @@ static const struct {
     {"HF Air Band", "Oceanic routes, VOLMET", "aero", OPEN_APP, ACTION_APP_AERO, APPID_AERO},
     {"CB", "27 MHz channels", "cb", OPEN_APP, ACTION_APP_CB, APPID_CB},
     {"Weather", "Forecast, warnings", "meteo", OPEN_APP, ACTION_APP_METEO, APPID_METEO},
+    {"KiwiSDR", "Remote HF receiver", "iradio", OPEN_APP, ACTION_APP_KIWI, APPID_KIWI},
     {"Settings", "All settings", "settings", OPEN_APP, ACTION_APP_SETTINGS, APPID_SETTINGS},
 };
 

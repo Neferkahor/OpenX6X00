@@ -1,0 +1,7 @@
+{
+  "version": "0.3.14",
+  "sha256": {
+    "/usr/sbin/x6100_gui": "3c752c956a6a6fd6438dfb8f4fb4a72c5562552739c4585fd02923eeae770267",
+    "/usr/share/x6100/app-version": "674321dc05c5db36c4fe5c42ad6c138ae7eba5c67dd6b40321316589b6c2f9b8"
+  }
+}

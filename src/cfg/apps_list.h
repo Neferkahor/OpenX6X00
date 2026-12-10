@@ -56,6 +56,7 @@ typedef enum {
     APPID_AERO,
     APPID_CB,
     APPID_METEO,
+    APPID_KIWI,
     APPID_SETTINGS,     /* never hidden */
     APPID_COUNT,
 } app_id_t;

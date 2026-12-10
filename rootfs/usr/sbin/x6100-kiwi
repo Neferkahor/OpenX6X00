@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""KiwiSDR SND client. stdout: mono signed LE PCM, 44100 Hz; stderr: status.
+stdin: '<frequency Hz> <usb|lsb|am|cw> <bandwidth Hz>\n'. No RF control.
+Receiver audio connects only on request. --servers loads a cached public directory.
+Audio and waterfall share session credentials. No automatic reconnect loop.
+"""
+import argparse
+import array
+import base64
+import hashlib
+import html
+import json
+from pathlib import Path
+import re
+import urllib.request
+import math
+import os
+import select
+import socket
+import ssl
+import struct
+import sys
+import time
+import threading
+from urllib.parse import urlsplit, urljoin, urlunsplit
+
+MAX_FRAME = 65536
+
+
+def endpoint(url):
+    p = urlsplit(url if '://' in url else 'http://' + url)
+    if p.scheme not in ('http', 'https', 'ws', 'wss') or not p.hostname:
+        raise ValueError('Use http(s)://host:port[/prefix]')
+    if p.username or p.password or p.query or p.fragment:
+        raise ValueError('URL credentials, queries and fragments are not supported')
+    if any(ord(c) < 33 or ord(c) > 126 for c in url):
+        raise ValueError('Invalid URL characters')
+    secure = p.scheme in ('https', 'wss')
+    return p, secure, p.port or (443 if secure else 80)
+
+
+class WebSocket:
+    MAX_REDIRECTS = 5
+
+    def __init__(self, url, stream='SND', stamp=None):
+        stamp = str(stamp or time.time_ns() // 1000000)
+        p, _, _ = endpoint(url)
+        scheme = 'https' if p.scheme in ('https', 'wss') else 'http'
+        suffix = '/' + stamp + '/' + stream
+        current = urlunsplit((scheme, p.netloc, p.path.rstrip('/') + suffix, '', ''))
+        visited = set()
+        redirects = 0
+        modern_tried = False
+        while True:
+            if current in visited:
+                raise ValueError('WebSocket redirect loop')
+            visited.add(current)
+            p, secure, port = endpoint(current)
+            self.sock = socket.create_connection((p.hostname, port), timeout=5)
+            try:
+                if secure:
+                    self.sock = ssl.create_default_context().wrap_socket(self.sock, server_hostname=p.hostname)
+                key = base64.b64encode(os.urandom(16)).decode()
+                host = ('[' + p.hostname + ']') if ':' in p.hostname else p.hostname
+                authority = host if port == (443 if secure else 80) else f'{host}:{port}'
+                path = p.path or '/'
+                origin = ('https' if secure else 'http') + '://' + authority
+                request = (f'GET {path} HTTP/1.1\r\nHost: {authority}\r\n'
+                           f'Origin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                           f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n')
+                self.sock.sendall(request.encode('ascii'))
+                data = bytearray()
+                deadline = time.monotonic() + 8
+                while b'\r\n\r\n' not in data:
+                    remaining = deadline - time.monotonic()
+                    if len(data) > 16384 or remaining <= 0:
+                        raise ValueError('Invalid or timed out WebSocket upgrade')
+                    self.sock.settimeout(min(5, remaining))
+                    chunk = self.sock.recv(4096)
+                    if not chunk:
+                        raise ConnectionError('Receiver closed during upgrade')
+                    data.extend(chunk)
+                head, self.buf = bytes(data).split(b'\r\n\r\n', 1)
+                if len(head) > 16384:
+                    raise ValueError('Oversized WebSocket response headers')
+                lines = head.decode('latin1').split('\r\n')
+                status = lines[0].split()
+                if len(status) < 2 or not status[0].startswith('HTTP/') or not status[1].isdigit():
+                    raise ValueError('Invalid WebSocket HTTP response')
+                code = int(status[1])
+                headers = {}
+                for line in lines[1:]:
+                    if ':' in line:
+                        name, value = line.split(':', 1)
+                        name = name.lower()
+                        headers[name] = headers.get(name, '') + (',' if name in headers else '') + value.strip()
+                if code in (301, 302, 303, 307, 308):
+                    location = headers.get('location')
+                    if not location:
+                        raise ValueError(f'HTTP {code}: redirect without Location')
+                    if redirects >= self.MAX_REDIRECTS:
+                        raise ValueError('Too many WebSocket redirects (maximum 5)')
+                    target = urljoin(current, location)
+                    tp, ts, _ = endpoint(target)
+                    if secure and not ts:
+                        raise ValueError('Refused HTTPS to HTTP redirect')
+                    # Proxy redirects may name a new base URL instead of preserving
+                    # the stream path. Preserve the session and selected stream.
+                    if not tp.path or tp.path.endswith('/'):
+                        tp = tp._replace(path=tp.path.rstrip('/') + suffix)
+                    current = urlunsplit(tp)
+                    redirects += 1
+                    self.sock.close()
+                    continue
+                if code in (400, 404) and not modern_tried and p.path.endswith(suffix):
+                    base = p.path[:-len(suffix)].rstrip('/')
+                    if not base.endswith('/ws/kiwi'):
+                        modern_tried = True
+                        current = urlunsplit(p._replace(path=base + '/ws/kiwi' + suffix))
+                        self.sock.close()
+                        continue
+                if code != 101:
+                    reason = {401:'HTTP authentication required', 403:'access denied',
+                              404:'WebSocket route not found', 429:'too many connections',
+                              502:'proxy cannot reach receiver', 503:'receiver unavailable'}.get(code, 'WebSocket upgrade refused')
+                    raise ValueError(f'HTTP {code}: {reason} ({authority})')
+                accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                if (headers.get('sec-websocket-accept') != accept
+                        or 'websocket' not in [v.strip().lower() for v in headers.get('upgrade', '').split(',')]
+                        or 'upgrade' not in [v.strip().lower() for v in headers.get('connection', '').split(',')]):
+                    raise ValueError('Invalid WebSocket upgrade headers (HTTP 101)')
+                self.fragments = bytearray()
+                self.fragment_op = None
+                self.sock.settimeout(1)
+                return
+            except BaseException:
+                self.sock.close()
+                raise
+
+    def send(self, data, op=1):
+        if isinstance(data, str):
+            data = data.encode()
+        n = len(data)
+        mask = os.urandom(4)
+        head = bytes([0x80 | op, 0x80 | n]) if n < 126 else bytes([0x80 | op, 0xfe]) + struct.pack('>H', n)
+        self.sock.sendall(head + mask + bytes(v ^ mask[i % 4] for i, v in enumerate(data)))
+
+    def messages(self):
+        while len(self.buf) >= 2:
+            a, b = self.buf[:2]
+            op, fin, n, h = a & 15, bool(a & 128), b & 127, 2
+            if a & 0x70 or b & 128 or op not in (0, 1, 2, 8, 9, 10):
+                raise ValueError('Invalid server WebSocket frame')
+            if n in (126, 127):
+                size = 2 if n == 126 else 8
+                if len(self.buf) < 2 + size:
+                    return
+                n = int.from_bytes(self.buf[2:2 + size], 'big')
+                h += size
+            if n > MAX_FRAME or (op >= 8 and (not fin or n > 125)):
+                raise ValueError('Oversized or invalid frame')
+            if len(self.buf) < h + n:
+                return
+            payload, self.buf = self.buf[h:h + n], self.buf[h + n:]
+            if op == 8:
+                raise ConnectionError('Receiver closed the connection')
+            if op == 9:
+                self.send(payload, 10)
+                continue
+            if op == 10:
+                continue
+            if op:
+                if self.fragment_op is not None:
+                    raise ValueError('Nested WebSocket message')
+                self.fragment_op = op
+            elif self.fragment_op is None:
+                raise ValueError('Unexpected continuation')
+            self.fragments.extend(payload)
+            if len(self.fragments) > MAX_FRAME:
+                raise ValueError('Oversized fragmented message')
+            if fin:
+                message = bytes(self.fragments)
+                self.fragments.clear()
+                self.fragment_op = None
+                yield message
+
+
+class Resampler:
+    """Linear interpolation with phase carried across SND packets; bounded input rate."""
+    def __init__(self, rate):
+        if not math.isfinite(rate) or not 8000 <= rate <= 48000:
+            raise ValueError('Unsupported receiver sample rate')
+        self.step = rate / 44100
+        self.phase = 0.0
+        self.last = []
+
+    def process(self, samples):
+        src = self.last + list(samples)
+        out = array.array('h')
+        p = self.phase
+        while p < len(src) - 1:
+            i = int(p)
+            out.append(round(src[i] + (src[i + 1] - src[i]) * (p - i)))
+            p += self.step
+        self.phase = p - max(0, len(src) - 1)
+        self.last = src[-1:]
+        if sys.byteorder != 'little':
+            out.byteswap()
+        return out.tobytes()
+
+
+def tuning(line):
+    freq, mode, width = line.split()
+    freq, width = int(freq), int(width)
+    if mode not in ('usb', 'lsb', 'am', 'cw') or not 0 <= freq <= 32000000 or not 500 <= width <= 6000:
+        raise ValueError('Invalid frequency, mode or filter')
+    return freq, mode, width
+
+
+def tune_command(tune, offset=0):
+    freq, mode, width = tune
+    low, high = {'usb': (300, width), 'lsb': (-width, -300),
+                 'am': (-width // 2, width // 2), 'cw': (max(0, 700 - width // 2), 700 + width // 2)}[mode]
+    return f'SET mod={mode} low_cut={low} high_cut={high} freq={freq / 1000 - offset:.3f}'
+
+
+def agc_command(mode, threshold, gain):
+    if mode not in ('slow', 'fast', 'off') or not -120 <= threshold <= 0 or not 0 <= gain <= 100:
+        raise ValueError('Invalid AGC settings')
+    return f'SET agc={int(mode != "off")} hang=0 thresh={threshold} slope=6 decay={100 if mode == "fast" else 1000} manGain={gain}'
+
+
+def waterfall_snapshot(message, bandwidth, max_zoom, offset, cal):
+    if len(message) < 16 or message[:3] != b'W/F':
+        return None
+    x_bin, flags, seq = struct.unpack_from('<III', message, 4)
+    zoom = flags & 0xffff
+    data = message[16:]
+    if flags & 0x10000 or len(data) != 1024 or not 0 <= zoom <= max_zoom <= 20:
+        return None
+    start = round(x_bin * bandwidth / (1024 * 2**max_zoom) + offset * 1000)
+    span = round(bandwidth / 2**zoom)
+    if not 0 <= start <= 0xffffffff or not 1 <= span <= 0xffffffff:
+        return None
+    # Relative display range -130..-30 dBm; the S-meter uses SND metadata separately.
+    pixels = bytes(max(0, min(255, round((v - 255 + cal + 130) * 2.55))) for v in data)
+    return struct.pack('<4sIIIII', b'KWF3', seq, start, span, zoom, max_zoom) + pixels
+
+
+def credentials_read(stream):
+    # Read exactly one bounded line; never consume following tuning commands.
+    raw = bytearray()
+    deadline = time.monotonic() + 5
+    while len(raw) < 400:
+        ready, _, _ = select.select([stream], [], [], max(0, deadline - time.monotonic()))
+        if not ready:
+            raise ValueError('Access settings timed out')
+        byte = os.read(stream.fileno(), 1)
+        if not byte:
+            raise ValueError('Missing access settings')
+        if byte == b'\n':
+            break
+        raw += byte
+    else:
+        raise ValueError('Access settings too long')
+    try:
+        tag, user, password = raw.decode('ascii').split()
+        if tag != 'AUTH':
+            raise ValueError()
+        user = '' if user == '-' else bytes.fromhex(user).decode('utf-8')
+        password = '' if password == '-' else bytes.fromhex(password).decode('utf-8')
+        credentials_validate(user, password)
+    except (ValueError, UnicodeError):
+        raise ValueError('Invalid access settings') from None
+    return user, password
+
+
+def credentials_validate(user, password):
+    for value, maximum in ((user, 32), (password, 64)):
+        if len(value.encode('utf-8')) > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError('Invalid access settings')
+    # Kiwi's auth parser accepts at most 256 bytes before URI decoding.
+    if len(urllib.parse.quote(password, safe='')) > 256:
+        raise ValueError('Password too long')
+
+
+def authenticate(ws, user, password):
+    credentials_validate(user, password)
+    ws.send('SET auth t=' + ('prot' if password else 'kiwi') +
+            ' p=' + urllib.parse.quote(password, safe=''))
+    ws.send('SET ident_user=' + urllib.parse.quote(user or 'OpenX6X00-Kiwi', safe=''))
+
+
+def access_error(name, value, password):
+    if name == 'badp' and value != '0':
+        return 'Password incorrect or access denied' if password else 'Password required or access denied'
+    return {'too_busy': 'Receiver full', 'down': 'Receiver offline',
+            'redirect': 'Receiver redirected', 'inactivity_timeout': 'Session timed out',
+            'ip_limit': 'Receiver IP limit reached'}.get(name)
+
+
+def waterfall_loop(url, stamp, state, lock, done, output, user="", password=""):
+    ws = None
+    try:
+        ws = WebSocket(url, 'W/F', stamp)
+        authenticate(ws, user, password)
+        ready = False
+        last_view = None
+        keep = last_write = 0
+        last_rx = time.monotonic()
+        cal = -13
+        while not done.is_set():
+            now = time.monotonic()
+            if now - last_rx > 15:
+                raise TimeoutError('No waterfall data')
+            if now >= keep:
+                ws.send('SET keepalive'); keep = now + 3
+            with lock:
+                current = dict(state)
+            view = (current['zoom'], current['frequency'], current['offset'])
+            if ready and view != last_view:
+                ws.send(f'SET zoom={view[0]} cf={view[1]/1000-view[2]:.6f}')
+                last_view = view
+            for msg in ws.messages():
+                if msg[:3] == b'MSG':
+                    for token in msg[4:].decode('utf-8', 'replace').split():
+                        key, _, value = token.partition('=')
+                        error = access_error(key, value, password)
+                        if error:
+                            raise ConnectionError(error)
+                        if key == 'zoom_max':
+                            with lock:
+                                state['max_zoom'] = max(0, min(20, int(value)))
+                                state['zoom'] = min(state['zoom'], state['max_zoom'])
+                        elif key == 'wf_cal':
+                            cal = max(-100, min(100, int(value)))
+                        elif key == 'wf_setup':
+                            ws.send('SET wf_comp=0')
+                            ws.send('SET maxdb=-10 mindb=-140')
+                            ws.send('SET wf_speed=2')
+                            ws.send('SET interp=13')
+                            ready = True
+                elif msg[:3] == b'W/F' and now - last_write >= .25:
+                    with lock:
+                        current = dict(state)
+                    snapshot = waterfall_snapshot(msg, current['bandwidth'], current['max_zoom'], current['offset'], cal)
+                    if snapshot:
+                        path = Path(output); temp = path.with_suffix('.tmp')
+                        temp.write_bytes(snapshot); os.replace(temp, path)
+                        last_write = now
+            readable, _, _ = select.select([ws.sock], [], [], .1)
+            if readable or (isinstance(ws.sock, ssl.SSLSocket) and ws.sock.pending()):
+                data = ws.sock.recv(MAX_FRAME)
+                if not data:
+                    raise ConnectionError('Waterfall disconnected')
+                ws.buf += data
+                last_rx = time.monotonic()
+    except (OSError, ValueError) as e:
+        print('@W unavailable: ' + str(e), file=sys.stderr, flush=True)
+    finally:
+        if ws:
+            ws.sock.close()
+
+
+def run(url, tune, waterfall=None, user="", password=""):
+    credentials_validate(user, password)
+    stamp = time.time_ns() // 1000000
+    ws = WebSocket(url, stamp=stamp)
+    state = {'frequency':tune[0], 'zoom':10, 'max_zoom':14, 'bandwidth':30000000,
+             'offset':0.0, 'agc':'slow', 'threshold':-100, 'gain':50}
+    state_lock = threading.Lock()
+    finished = threading.Event()
+    wf_thread = None
+    try:
+        authenticate(ws, user, password)
+        ws.send('SET compression=0')
+        rate, offset, resampler = None, 0.0, None
+        last_meter = 0
+        if waterfall:
+            wf_thread = threading.Thread(target=waterfall_loop, args=(url,stamp,state,state_lock,finished,waterfall,user,password), daemon=True)
+            wf_thread.start()
+        next_keep = 0
+        last_rx = time.monotonic()
+        stdin_buf = b''
+        status = False
+        print('Connected; waiting for audio', file=sys.stderr, flush=True)
+        while True:
+            now = time.monotonic()
+            if now - last_rx > 15:
+                raise TimeoutError('Receiver stopped responding')
+            if now >= next_keep:
+                ws.send('SET keepalive')
+                next_keep = now + 3
+            for msg in ws.messages():
+                if msg[:3] == b'MSG':
+                    for pair in msg[4:].decode('utf-8', 'replace').split():
+                        name, _, value = pair.partition('=')
+                        error = access_error(name, value, password)
+                        if error:
+                            raise ConnectionError(error)
+                        if name == 'audio_rate':
+                            ws.send(f'SET AR OK in={int(value)} out=44100')
+                        elif name == 'bandwidth':
+                            bandwidth = float(value)
+                            if math.isfinite(bandwidth) and 1000 <= bandwidth <= 1000000000:
+                                with state_lock: state['bandwidth'] = bandwidth
+                        elif name == 'freq_offset':
+                            offset = float(value)
+                            if not math.isfinite(offset):
+                                raise ValueError('Invalid receiver offset')
+                            with state_lock: state['offset'] = offset
+                            if rate:
+                                ws.send(tune_command(tune, offset))
+                        elif name == 'sample_rate':
+                            rate = float(value)
+                            resampler = Resampler(rate)
+                            ws.send('SET compression=0')
+                            with state_lock: settings = dict(state)
+                            ws.send(agc_command(settings['agc'], settings['threshold'], settings['gain']))
+                            ws.send('SET squelch=0 max=0')
+                            ws.send('SET genattn=0')
+                            ws.send('SET gen=0 mix=-1')
+                            ws.send(tune_command(tune, offset))
+                elif msg[:3] == b'SND' and len(msg) >= 10 and resampler:
+                    if time.monotonic() - last_meter >= .25:
+                        meter = struct.unpack_from('>H', msg, 8)[0] * .1 - 127
+                        print(f'@M {meter:.1f}', file=sys.stderr, flush=True)
+                        last_meter = time.monotonic()
+                    flags = msg[3]
+                    if flags & 0x18:  # compression settling or unsupported stereo
+                        continue
+                    raw = msg[10:]
+                    if len(raw) % 2:
+                        raise ValueError('Truncated PCM packet')
+                    samples = array.array('h')
+                    samples.frombytes(raw)
+                    little = bool(flags & 0x80)
+                    if little != (sys.byteorder == 'little'):
+                        samples.byteswap()
+                    pcm = resampler.process(samples)
+                    sys.stdout.buffer.write(pcm)
+                    sys.stdout.buffer.flush()
+                    if not status:
+                        print('Playing', file=sys.stderr, flush=True)
+                        status = True
+            ready, _, _ = select.select([ws.sock, sys.stdin.buffer], [], [], 0.1)
+            if ws.sock in ready or (isinstance(ws.sock, ssl.SSLSocket) and ws.sock.pending()):
+                data = ws.sock.recv(MAX_FRAME)
+                if not data:
+                    raise ConnectionError('Receiver disconnected')
+                last_rx = time.monotonic()
+                ws.buf += data
+            if sys.stdin.buffer in ready:
+                data = os.read(sys.stdin.fileno(), 1024)
+                if not data:
+                    return
+                stdin_buf += data
+                if len(stdin_buf) > 4096:
+                    raise ValueError('Oversized control input')
+                while b'\n' in stdin_buf:
+                    line, stdin_buf = stdin_buf.split(b'\n', 1)
+                    command = line.decode('ascii')
+                    if command.startswith('AGC '):
+                        _, agc, threshold, gain = command.split()
+                        threshold, gain = int(threshold), int(gain)
+                        outgoing = agc_command(agc, threshold, gain)
+                        with state_lock: state.update(agc=agc, threshold=threshold, gain=gain)
+                        if rate: ws.send(outgoing)
+                    elif command.startswith('ZOOM '):
+                        zoom = int(command.split()[1])
+                        if not 0 <= zoom <= 14: raise ValueError('Invalid waterfall zoom')
+                        with state_lock: state['zoom'] = min(zoom,state['max_zoom'])
+                    else:
+                        tune = tuning(command)
+                        with state_lock: state['frequency'] = tune[0]
+                        if rate: ws.send(tune_command(tune, offset))
+    finally:
+        finished.set()
+        ws.sock.close()
+        if wf_thread: wf_thread.join(timeout=.5)
+
+
+# Public directory mirror; downloading this static URL never sends the origin position.
+DIRECTORY_URL = 'https://cdn.aethersdr.com/kiwi.json'
+DIRECTORY_LIMIT = 3 * 1024 * 1024
+
+
+def clean_text(value, limit):
+    value = html.unescape(re.sub(r'<[^>]*>', '', str(value or '')))
+    value = ''.join(c if c >= ' ' and c != '\x7f' and ord(c) <= 0xffff else ' ' for c in value)
+    return ' '.join(value.split()).encode('utf-8')[:limit].decode('utf-8', 'ignore') or '-'
+
+
+def distance_km(origin, lat, lon):
+    a, b = map(math.radians, origin)
+    c, d = math.radians(lat), math.radians(lon)
+    h = math.sin((c-a)/2)**2 + math.cos(a)*math.cos(c)*math.sin((d-b)/2)**2
+    return 6371.0 * 2 * math.asin(math.sqrt(max(0.0, min(1.0, h))))
+
+
+def directory_rows(document, origin):
+    if not isinstance(document, dict) or document.get('schema') != 1 or not isinstance(document.get('receivers'), list):
+        raise ValueError('Unsupported public directory format')
+    found = {}
+    for item in document['receivers'][:10000]:
+        if not isinstance(item, dict) or item.get('offline') or item.get('flagged'):
+            continue
+        url = str(item.get('url', '')).strip().rstrip('/')
+        if not url or len(url.encode()) >= 256:
+            continue
+        try:
+            endpoint(url)
+        except (ValueError, TypeError):
+            continue
+        if '://' not in url:
+            url = 'http://' + url
+        if url in found:
+            continue
+        km = None
+        gps = item.get('gps')
+        if origin is not None and isinstance(gps, (list, tuple)) and len(gps) >= 2:
+            try:
+                lat, lon = float(gps[0]), float(gps[1])
+                if math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180:
+                    km = distance_km(origin, lat, lon)
+            except (ValueError, TypeError):
+                pass
+        def count(key):
+            try:
+                return max(0, min(999, int(item.get(key, 0))))
+            except (ValueError, TypeError):
+                return 0
+        name = clean_text(item.get('name') or url, 120)
+        location = clean_text(item.get('loc') or item.get('grid') or 'Unknown location', 120)
+        found[url] = {'url':url, 'name':name, 'location':location, 'km':km,
+                      'users':count('users'), 'capacity':count('users_max')}
+    return sorted(found.values(), key=lambda x:(x['km'] is None, x['km'] if x['km'] is not None else 0,
+                                               x['location'].casefold(), x['name'].casefold(), x['url']))[:1500]
+
+
+def directory_load(cache, force=False):
+    saved = None
+    try:
+        raw = cache.read_bytes()
+        if len(raw) > DIRECTORY_LIMIT:
+            raise ValueError('Oversized cached directory')
+        saved = json.loads(raw)
+        directory_rows(saved, None)  # validate before considering it a fallback
+        if not force and 0 <= time.time()-cache.stat().st_mtime < 3600:
+            return saved, 'cached'
+    except (OSError, ValueError, TypeError):
+        saved = None
+    try:
+        request = urllib.request.Request(DIRECTORY_URL, headers={'User-Agent':'OpenX6X00-Kiwi/2'})
+        with urllib.request.urlopen(request, timeout=12) as response:
+            raw = response.read(DIRECTORY_LIMIT + 1)
+        if len(raw) > DIRECTORY_LIMIT:
+            raise ValueError('Oversized public directory')
+        document = json.loads(raw)
+        directory_rows(document, None)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        temp = cache.with_suffix('.tmp')
+        temp.write_bytes(raw)
+        os.replace(temp, cache)
+        return document, 'updated'
+    except (OSError, ValueError, TypeError):
+        if saved is not None:
+            return saved, 'stale cache; refresh failed'
+        raise
+
+
+def directory_main(args):
+    ap = argparse.ArgumentParser(description='Nearby KiwiSDRs; distances computed locally')
+    ap.add_argument('latitude')
+    ap.add_argument('longitude')
+    ap.add_argument('cache', type=Path)
+    ap.add_argument('output', type=Path)
+    ap.add_argument('--refresh', action='store_true')
+    a = ap.parse_args(args)
+    if a.latitude == '-' and a.longitude == '-':
+        origin = None
+    else:
+        origin = (float(a.latitude), float(a.longitude))
+        if not all(map(math.isfinite, origin)) or not -90 <= origin[0] <= 90 or not -180 <= origin[1] <= 180:
+            raise ValueError('Invalid origin position')
+    doc, state = directory_load(a.cache, a.refresh)
+    rows = directory_rows(doc, origin)
+    if not rows:
+        raise ValueError('No usable public receivers')
+    temporary = a.output.with_suffix('.tmp')
+    with temporary.open('w', encoding='utf-8') as out:
+        out.write('# ' + state + '; availability is a directory snapshot\n')
+        for row in rows:
+            km = -1 if row['km'] is None else round(row['km'])
+            out.write(f"{km}\t{row['users']}\t{row['capacity']}\t{row['name']}\t{row['location']}\t{row['url']}\n")
+    os.replace(temporary, a.output)
+    return 0
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == '--servers':
+        return directory_main(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--credentials-stdin', action='store_true', help='Read private AUTH line from stdin')
+    parser.add_argument('--waterfall', help='Atomic waterfall snapshot file')
+    parser.add_argument('url')
+    parser.add_argument('frequency', type=int, help='Hz')
+    parser.add_argument('mode', choices=['usb', 'lsb', 'am', 'cw'])
+    parser.add_argument('width', type=int)
+    a = parser.parse_args()
+    try:
+        user, password = credentials_read(sys.stdin.buffer) if a.credentials_stdin else ('', '')
+        run(a.url, tuning(f'{a.frequency} {a.mode} {a.width}'), a.waterfall, user, password)
+    except (OSError, ValueError, ConnectionError) as e:
+        print('Error: ' + str(e), file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, TypeError) as e:
+        print('Directory error: ' + str(e), file=sys.stderr, flush=True)
+        sys.exit(1)

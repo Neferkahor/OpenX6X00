@@ -73,7 +73,7 @@ for t in "$AR" "$RANLIB" "$NM" "$STRIP" autoreconf autoconf automake libtoolize 
 done
 command -v curl > /dev/null || command -v wget > /dev/null || { echo "tools/rade/build.sh: curl or wget is needed"; exit 1; }
 
-CACHE=$HOME/.cache/openx6x00/rade
+CACHE=${RADE_CACHE_DIR:-$HOME/.cache/openx6x00/rade}
 DL=$CACHE/dl
 KEY=$( (cat "$HERE/build.sh" "$HERE/rade_v2_none.c" "$HERE/rade_acq_fft.patch"; "$CC" --version | head -1; echo "$TARGET") \
       | sha256sum | cut -c1-12)

@@ -214,8 +214,16 @@ using action_t   = void (*)(button_data_t *);
 
 /* A value on a knob: press takes the knob, hold changes the bind */
 static button_data_t knob(label_fn_t label, cfg_ctrl_t ctrl, void *subj) {
-    return {.type = BTN_TEXT_FN, .label_fn = label, .press = knob_press, .hold = knob_bind_hold,
-            .ctrl = ctrl, .encoder_allowed = true, .subj = (Subject *)subj};
+    /* Explicit assignments also support GCC 11's anonymous-union aggregate handling. */
+    button_data_t b = {};
+    b.type = BTN_TEXT_FN;
+    b.label_fn = label;
+    b.press = knob_press;
+    b.hold = knob_bind_hold;
+    b.ctrl = ctrl;
+    b.encoder_allowed = true;
+    b.subj = (Subject *)subj;
+    return b;
 }
 
 /* An on/off switched by the press, on a knob too */
@@ -238,7 +246,12 @@ static button_data_t mem_btn(const char *name, int32_t mem) {
 }
 
 static button_data_t fn_btn(label_fn_t label, action_t press, void *subj) {
-    return {.type = BTN_TEXT_FN, .label_fn = label, .press = press, .subj = (Subject *)subj};
+    button_data_t b = {};
+    b.type = BTN_TEXT_FN;
+    b.label_fn = label;
+    b.press = press;
+    b.subj = (Subject *)subj;
+    return b;
 }
 
 /* VOL */
@@ -395,6 +408,7 @@ static button_data_t btn_chans = app_btn("Channels", ACTION_APP_CHANNELS);
 static button_data_t btn_bands = app_btn("Bands", ACTION_APP_BANDS);
 static button_data_t btn_prop = app_btn("Propa-\ngation", ACTION_APP_PROPAGATION);
 static button_data_t btn_scan = app_btn("Scanner", ACTION_APP_SCAN);
+static button_data_t btn_kiwi = app_btn("KiwiSDR", ACTION_APP_KIWI);
 static button_data_t btn_iradio = app_btn("Internet\nradio", ACTION_APP_IRADIO);
 static button_data_t btn_zello = app_btn("Zello", ACTION_APP_ZELLO);
 static button_data_t btn_svx = app_btn("SVXConnect", ACTION_APP_SVX);
@@ -449,7 +463,7 @@ static buttons_page_t page_app_3 = {{&btn_app_p3, &btn_bands, &btn_gps, &btn_scr
 static buttons_page_t page_app_4 = {{&btn_app_p4, &btn_prop, &btn_scan, &btn_iradio, &btn_zello}};
 /* SVXConnect next to Zello, the voice links one after the other */
 static buttons_page_t page_app_5 = {{&btn_app_p5, &btn_svx, &btn_flights, &btn_aero, &btn_cb}};
-static buttons_page_t page_app_6 = {{&btn_app_p6, &btn_meteo, &btn_mail, &btn_dmr}};
+static buttons_page_t page_app_6 = {{&btn_app_p6, &btn_meteo, &btn_mail, &btn_dmr, &btn_kiwi}};
 
 static buttons_page_t page_key_1 = {{&btn_key_p1, &btn_key_speed, &btn_key_vol, &btn_key_train, &btn_key_tone}};
 static buttons_page_t page_key_2 = {{&btn_key_p2, &btn_key_mode, &btn_iambic, &btn_qsk, &btn_ratio}};
@@ -487,7 +501,7 @@ static const struct {
     {&btn_prop, APPID_PROPAGATION},  {&btn_scan, APPID_SCAN},             {&btn_iradio, APPID_IRADIO},
     {&btn_zello, APPID_ZELLO},       {&btn_svx, APPID_SVX},               {&btn_flights, APPID_FLIGHTS},
     {&btn_aero, APPID_AERO},         {&btn_cb, APPID_CB},                 {&btn_meteo, APPID_METEO},
-    {&btn_mail, APPID_MAIL},         {&btn_dmr, APPID_DMR},
+    {&btn_mail, APPID_MAIL},         {&btn_dmr, APPID_DMR}, {&btn_kiwi, APPID_KIWI},
 };
 
 #define APP_BTNS  ARRAY_SIZE(app_btns)

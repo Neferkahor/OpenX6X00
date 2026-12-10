@@ -239,7 +239,27 @@ static void test_dmr(void) {
     audio_owner_release_all(&o, AUDIO_USER_DMR);
 }
 
+/* Kiwi's stream has the same priority and release rules as the other listeners. */
+static void test_kiwi(void) {
+    audio_owner_t o = {0};
+    CHECK(audio_owner_is_listener(AUDIO_USER_KIWI));
+    audio_owner_claim(&o, AUDIO_USER_KIWI);
+    CHECK(mode(&o) == AUDIO_PLAY_ON);
+    CHECK(audio_owner_claim(&o, AUDIO_USER_SVX));
+    CHECK(audio_owner_held(&o, AUDIO_USER_KIWI));
+    audio_owner_release_all(&o, AUDIO_USER_KIWI);
+    CHECK(mode(&o) == AUDIO_PLAY_ON);
+    audio_owner_release_all(&o, AUDIO_USER_SVX);
+    CHECK(mode(&o) == AUDIO_PLAY_OFF);
+    audio_owner_place(&o, AUDIO_USER_KIWI, true);
+    audio_owner_claim(&o, AUDIO_USER_KIWI);
+    CHECK(rx_mute(&o));
+    audio_owner_release_all(&o, AUDIO_USER_KIWI);
+    CHECK(!rx_mute(&o));
+}
+
 int main(void) {
+    test_kiwi();
     test_idle();
     test_counting();
     test_headphones();

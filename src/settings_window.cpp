@@ -916,6 +916,7 @@ static const key_action_t front_actions[] = {
     {" APP Propagation ", ACTION_APP_PROPAGATION},
     {" APP Channels ", ACTION_APP_CHANNELS},
     {" APP Scanner ", ACTION_APP_SCAN},
+    {" APP KiwiSDR ", ACTION_APP_KIWI},
     {" APP Internet radio ", ACTION_APP_IRADIO},
     {" APP Zello ", ACTION_APP_ZELLO},
     {" APP SVXConnect ", ACTION_APP_SVX},

@@ -1,3 +1,5 @@
+> **Personal experimental KiwiSDR distribution:** this release branch adds KiwiSDR to official OpenX6X00 0.3.14. Use the model-specific manual installer and read [the release instructions](tools/kiwi/MANUAL-RELEASE.md). The updater still points to the official project. Upstream documentation and credits follow.
+
 # OpenX6X00 by RF.Guru
 
 **Website: [openx6x00.org](https://openx6x00.org/)**
