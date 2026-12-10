@@ -37,7 +37,10 @@ Hold Password to edit with visible text; otherwise input is masked.
 accepted. Default ports are 80 for HTTP/WS and 443 for HTTPS/WSS; explicit ports
 are preserved. IPv6 literals need brackets. Use a receiver's base URL, optionally
 with a reverse proxy path prefix. URL credentials, query parameters and fragments
-are rejected; enter a listener password through the app instead.
+are rejected; enter a listener password through the app instead. The manual
+editor gives the URL the full row, shows an example only when empty, and accepts
+up to 255 ASCII characters. A saved address opens with the cursor at the end so
+you can immediately edit its port or path.
 
 Both audio (SND) and waterfall (W/F) follow up to five HTTP redirects, including
 port and hostname changes used by the Kiwi proxy service. Redirect loops and

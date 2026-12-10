@@ -327,8 +327,15 @@ static bool server_ok(void) {
 static void manual_cb(button_data_t *b) {
     (void)b;
     if (textarea_window_is_open()) return;
-    textarea_window_open_w_label(server_ok,NULL,"KiwiSDR URL (http://host:8073)");
+    /* Leave the whole row to the URL. The example disappears as soon as there is text. */
+    textarea_window_open(server_ok,NULL);
+    lv_obj_t *field=textarea_window_text();
+    lv_obj_set_width(field,0); /* The popup's flex layout supplies the available width. */
+    lv_obj_set_style_text_font(field,&sony_28,LV_PART_MAIN);
+    lv_textarea_set_placeholder_text(field,"http://host:8073");
+    lv_textarea_set_max_length(field,sizeof(server)-1);
     textarea_window_set(server);
+    lv_textarea_set_cursor_pos(field,LV_TEXTAREA_CURSOR_LAST);
 }
 /* Hold Connect/Stop for access; changing settings joins the worker first. */
 static bool access_user_ok(void) {
