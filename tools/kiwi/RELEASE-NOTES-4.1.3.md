@@ -4,3 +4,5 @@ Pre-release experimental de este fork, basada en OpenX6X00 **0.3.15**. Usa el ZI
 - La URL manual ocupa toda la fila; el ejemplo desaparece al escribir.
 
 Consulta `LEEME.md` dentro del ZIP para instalar, comprobar los hashes y volver a la versión anterior. Los binarios ARM son específicos de cada modelo. El proceso de publicación verifica ambos paquetes y sus hashes. Falta prueba física en ambas radios.
+
+Si vienes de KiwiSDR para 0.3.14, instala primero la versión oficial de OpenX6X00 0.3.15 para tu modelo. Si ya tienes la 0.3.15 oficial, no es necesario volver a 0.3.14.
