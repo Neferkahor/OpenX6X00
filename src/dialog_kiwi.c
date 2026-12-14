@@ -39,9 +39,9 @@
 #define X6100_SBIN "/usr/sbin"
 #endif
 #ifdef BOARD_X6200
-#define KIWI_BUILD_ID "X6200 RX only"
+#define KIWI_BUILD_ID "Kiwi4.1.3 x6200"
 #else
-#define KIWI_BUILD_ID "X6100 RX only"
+#define KIWI_BUILD_ID "Kiwi4.1.3 x6100"
 #endif
 #define HELPER X6100_SBIN "/x6100-kiwi"
 #define USER_FILE BOARD_DATA "/kiwi_user"
